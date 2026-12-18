@@ -25,3 +25,11 @@ __pycache__/
 *.gz
 build/
 dist/
+.idea/
+.vscode/
+node_modules/
+*.tmp
+*.spec
+*.tsbuildinfo
+.coverage
+.pytest_cache/

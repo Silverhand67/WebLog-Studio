@@ -1,14 +1,31 @@
 """Streaming adaptation of the WebLog coursework parser."""
-import re
-from collections import Counter
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from functools import lru_cache
+from pathlib import Path
+
+DEMO = Path(__file__).with_name("demo.logdata")
 LINE = re.compile(
     r'(\S+) \S+ \S+ \[([^]]+)\] "([^"]*)" (\d{3}) (\d+|-)'
     r'(?: "(?:\\.|[^"\\])*" "(?:\\.|[^"\\])*")?'
 )
-MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+MONTHS = [
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "may",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "oct",
+    "nov",
+    "dec",
+]
 
 
 @dataclass
@@ -21,20 +38,45 @@ class Bucket:
 
 @dataclass
 class Report:
-    groups: dict = field(default_factory=dict)
+    # Each path is held once per (minute UTC, status), not once per request.
+    minutes: dict = field(
+        default_factory=lambda: defaultdict(lambda: defaultdict(Counter))
+    )
     total: int = 0
     rejected: int = 0
+    issues: list = field(default_factory=list)
+    reasons: Counter = field(default_factory=Counter)
+    codes: set = field(default_factory=set)
+
+    def reject(self, reason):
+        self.rejected += 1
+        self.reasons[reason] += 1
+        if len(self.issues) < 100:
+            self.issues.append((self.total, reason))
 
     def summary(self, group="Все"):
-        if group != "Все":
-            return self.groups.get(group, Bucket())
+        """Compatibility with the original Tkinter dashboard."""
         result = Bucket()
-        for item in self.groups.values():
-            result.hours.update(item.hours)
-            result.paths.update(item.paths)
-            result.statuses.update(item.statuses)
-            result.requests += item.requests
+        for minute, codes in self.minutes.items():
+            for code, paths in codes.items():
+                if group in ("Все", f"{code // 100}xx"):
+                    n = paths.total()
+                    result.requests += n
+                    result.paths.update(paths)
+                    result.statuses[code] += n
+                    result.hours[minute[:13].replace("T", " ") + ":00"] += n
         return result
+
+
+class Cancelled(Exception):
+    pass
+
+
+@lru_cache(maxsize=4096)
+def utc_minute(stamp):
+    month = MONTHS.index(stamp[3:6].lower()) + 1
+    dt = datetime.strptime(stamp[:3] + str(month) + stamp[6:], "%d/%m/%Y:%H:%M:%S %z")
+    return dt.astimezone(UTC).isoformat(timespec="minutes")[:16]
 
 
 def analyze(lines):
@@ -42,32 +84,44 @@ def analyze(lines):
     for line in lines:
         report.total += 1
         match = LINE.fullmatch(line.rstrip("\r\n"))
-        if not match:
-            report.rejected += 1
+        if not match or match[1] == "-":
+            report.reject("Не соответствует Common или Combined")
             continue
-        client, stamp, request, status_text, _ = match.groups()
+        _, stamp, request, status_text, _ = match.groups()
+        status = int(status_text)
+        parts = request.split()
+        if len(parts) != 3 or not parts[2].startswith("HTTP/"):
+            report.reject("Некорректная строка запроса")
+            continue
+        if not 100 <= status <= 599:
+            report.reject("Некорректный код HTTP")
+            continue
         try:
-            status = int(status_text)
-            method, path, protocol = request.split()
-            if client == "-" or not 100 <= status <= 599 or not protocol.startswith("HTTP/"):
-                raise ValueError
-            month = MONTHS.index(stamp[3:6].lower()) + 1
-            timestamp = datetime.strptime(
-                stamp[:3] + str(month) + stamp[6:], "%d/%m/%Y:%H:%M:%S %z"
-            ).astimezone(timezone.utc)
+            minute = utc_minute(stamp)
         except (ValueError, OverflowError):
-            report.rejected += 1
+            report.reject("Некорректная дата или часовой пояс")
             continue
-        # Aggregate routes without storing client identifiers, query strings or fragments.
-        path = path.split("?", 1)[0].split("#", 1)[0]
-        bucket = report.groups.setdefault(f"{status // 100}xx", Bucket())
-        bucket.requests += 1
-        bucket.hours[timestamp.strftime("%Y-%m-%d %H:00")] += 1
-        bucket.paths[path] += 1
-        bucket.statuses[status] += 1
+        path = parts[1].split("?", 1)[0].split("#", 1)[0]
+        if path.startswith(("http://", "https://")):
+            path = "/" + path.partition("://")[2].partition("/")[2]
+        report.minutes[minute][status][path] += 1
+        report.codes.add(status)
     return report
 
 
-def analyze_file(path):
-    with open(path, encoding="utf-8-sig", errors="replace") as stream:
-        return analyze(stream)
+def analyze_file(path, *, cancel=None, progress=None):
+    def lines(stream):
+        offset = 0
+        index = -1
+        for index, raw in enumerate(stream):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled
+            if index % 512 == 0 and progress:
+                progress(offset, index)
+            offset += len(raw)
+            yield raw.decode("utf-8" if index else "utf-8-sig", errors="replace")
+        if progress:
+            progress(offset, index + 1)
+
+    with open(path, "rb") as stream:
+        return analyze(lines(stream))
