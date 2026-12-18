@@ -1,0 +1,27 @@
+# Local coursework artifacts (not part of the application)
+/data/
+/results/
+/schemes/
+/screenshots/
+/analysis.py
+/collector.py
+/main.py
+/queries.sql
+/README.txt
+/requirements.txt
+/run.bat
+/test_analysis.py
+/verify_sql.py
+/visual.py
+# Generated files and private inputs
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+*.log
+*.db
+*.sqlite*
+*.csv
+*.gz
+build/
+dist/
