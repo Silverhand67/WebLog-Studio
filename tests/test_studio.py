@@ -1,7 +1,6 @@
 import unittest
 
-from weblog_studio.analysis import analyze, analyze_file
-from weblog_studio.gui import DEMO
+from weblog_studio.analysis import DEMO, analyze, analyze_file
 
 
 class TestStudio(unittest.TestCase):
