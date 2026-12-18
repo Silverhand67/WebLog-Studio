@@ -153,6 +153,14 @@ class Dashboard:
 
 
 def launch():
+    import ctypes
+
+    ctypes.windll.shcore.SetProcessDpiAwareness(1)
+
     root = tk.Tk()
+
+    style = ttk.Style(root)
+    style.configure("Treeview", rowheight=32)
+
     Dashboard(root)
     root.mainloop()
